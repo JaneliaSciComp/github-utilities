@@ -357,13 +357,17 @@ class PrintTableTests(unittest.TestCase):
 
 
 class TolerantStdoutTests(unittest.TestCase):
-    def test_a_character_the_encoding_lacks_is_replaced_instead_of_raising(self):
+    def ascii_stream(self):
+        """(a text stream that can only encode ASCII, the bytes it writes)."""
         raw = io.BytesIO()
-        stream = io.TextIOWrapper(raw, encoding='ascii')
+        # newline='\n': Windows would otherwise write each line ending as '\r\n'.
+        return io.TextIOWrapper(raw, encoding='ascii', newline='\n'), raw
+
+    def test_a_character_the_encoding_lacks_is_replaced_instead_of_raising(self):
+        stream, raw = self.ascii_stream()
         with mock.patch('sys.stdout', stream), self.assertRaises(UnicodeEncodeError):
             print('caf\u00e9', flush=True)
-        raw = io.BytesIO()
-        stream = io.TextIOWrapper(raw, encoding='ascii')
+        stream, raw = self.ascii_stream()
         with mock.patch('sys.stdout', stream):
             api.tolerant_stdout()
             print('caf\u00e9', flush=True)
