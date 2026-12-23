@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+
+# Tooling caches
+.ruff_cache/
+
+# pixi environments
+.pixi/
+
+# macOS
+.DS_Store
+
+# Claude Code local settings (machine-specific, not shared)
+.claude/settings.local.json

@@ -1,0 +1,43 @@
+# pixi manifest for github-utilities.
+#
+# Each utility is its own script (they share github_api.py); this file adds a
+# pinned interpreter, the scripts' dependencies, and memorable task names.
+# `pixi task list` is the menu.
+#
+#   pixi install                      # python + requests + ruff
+#   pixi run recent-repos --days 7    # any task; extra arguments pass through
+#   pixi run check                    # lint + tests
+
+[workspace]
+name = "github-utilities"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "osx-64", "linux-64", "linux-aarch64", "win-64"]
+
+[dependencies]
+python = ">=3.11"
+requests = ">=2.31"
+ruff = ">=0.9"
+
+# ---- tasks: one per program, arguments pass through --------------------------
+
+[tasks.recent-repos]
+cmd = "python recent_repos.py"
+description = "Repositories the token owner has been active in recently (recent_repos.py)"
+
+[tasks.contribution-share]
+cmd = "python contribution_share.py"
+description = "One person's share of a repository's commits and changed lines (contribution_share.py)"
+
+# ---- development -------------------------------------------------------------
+
+[tasks.test]
+cmd = "python -m unittest discover -s tests"
+description = "Run the test suite (fake GitHub API: no token or network needed)"
+
+[tasks.lint]
+cmd = "ruff check ."
+description = "Lint with ruff (no changes made)"
+
+[tasks.check]
+depends-on = ["lint", "test"]
+description = "Lint and test"

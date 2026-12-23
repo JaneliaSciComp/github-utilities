@@ -1,0 +1,10 @@
+# Match the line length this codebase is written to.
+line-length = 100
+
+# The oldest Python pixi.toml allows; keeps ruff from suggesting newer-only syntax.
+target-version = "py311"
+
+[lint]
+# E501 (line too long) is not in ruff's default rule set, so without this the
+# line length above would only guide the formatter, not the linter.
+extend-select = ["E501"]
