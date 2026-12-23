@@ -1,4 +1,12 @@
-# github-utilities
+# github-utilities [![HHMI Janelia Research Campus](https://raw.githubusercontent.com/janelia-flyem/janelia-flyem.github.com/master/images/HHMI_Janelia_Color_Alternate_180x40.png)](https://www.janelia.org)
+
+[![CI](https://github.com/JaneliaSciComp/github-utilities/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JaneliaSciComp/github-utilities/actions/workflows/ci.yml)
+[![GitHub last commit](https://img.shields.io/github/last-commit/JaneliaSciComp/github-utilities.svg)](https://github.com/JaneliaSciComp/github-utilities)
+[![License: BSD 3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
+[![Lint: ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://docs.astral.sh/ruff/)
+[![Powered by pixi](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/prefix-dev/pixi/main/assets/badge/v0.json)](https://pixi.sh)
+[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-yellow.svg)](https://www.conventionalcommits.org)
 
 Command-line utilities for working with GitHub.
 
@@ -180,6 +188,11 @@ installed:
 ```bash
 python -m unittest discover -s tests
 ```
+
+GitHub Actions runs the same checks on pull requests and on pushes to `main`,
+unless only documentation changed ([ci.yml](.github/workflows/ci.yml)): lint
+and tests under pixi on Linux, macOS and Windows, and the tests without pixi on
+Python 3.11, the oldest supported version.
 
 ## License
 
