@@ -28,6 +28,18 @@ description = "Repositories the token owner has been active in recently (recent_
 cmd = "python contribution_share.py"
 description = "One person's share of a repository's commits and changed lines (contribution_share.py)"
 
+[tasks.token-check]
+cmd = "python token_check.py"
+description = "What the token can do: scopes, expiry, API budgets left, and the requests the utilities need (token_check.py)"
+
+[tasks.review-queue]
+cmd = "python review_queue.py"
+description = "Pull requests awaiting the token owner's review, items assigned to them, and their own open pull requests (review_queue.py)"
+
+[tasks.activity-report]
+cmd = "python activity_report.py"
+description = "What the token owner did over the last N days, by repository, as text or Markdown (activity_report.py)"
+
 # ---- development -------------------------------------------------------------
 
 [tasks.test]

@@ -37,19 +37,32 @@ class FakeResponse:
 
 
 class FakeSession:
-    """Stands in for requests.Session: answers GETs from `handler` and records them."""
+    """Stands in for requests.Session: answers requests from `handler` and records them.
+
+    A GET's params and a POST's JSON (a GraphQL query and its variables) are
+    recorded, and handed to the handler, alike; `posted` lists the URLs of
+    the POSTs.
+    """
 
     def __init__(self, handler):
         self.handler = handler
         self.calls = []
+        self.posted = []
 
-    def get(self, url, params=None, timeout=None):
-        params = dict(params or {})
-        self.calls.append((url, params))
-        result = self.handler(url, params)
+    def _answer(self, url, sent):
+        sent = dict(sent or {})
+        self.calls.append((url, sent))
+        result = self.handler(url, sent)
         if isinstance(result, Exception):
             raise result
         return result
+
+    def get(self, url, params=None, timeout=None):
+        return self._answer(url, params)
+
+    def post(self, url, json=None, timeout=None):
+        self.posted.append(url)
+        return self._answer(url, json)
 
     def calls_to(self, suffix):
         return [params for url, params in self.calls if url.endswith(suffix)]
@@ -83,6 +96,25 @@ def paged(items):
     return answer
 
 
+def searches(table):
+    """A /graphql endpoint answering issue searches, a page of `per_page` at a time.
+
+    `table` is {text in the search query: its results}; the first entry
+    whose text the query contains answers it, and a query none does finds
+    nothing.
+    """
+    def answer(sent):
+        query, after = sent['variables']['q'], int(sent['variables'].get('after') or 0)
+        found = next((nodes for text, nodes in table.items() if text in query), [])
+        page = found[after:after + github_api.PER_PAGE]
+        more = after + len(page) < len(found)
+        return ok({'data': {'search': {
+            'issueCount': len(found),
+            'pageInfo': {'hasNextPage': more, 'endCursor': str(after + len(page))},
+            'nodes': page}}})
+    return answer
+
+
 @contextlib.contextmanager
 def captured_stderr():
     err = io.StringIO()
@@ -105,7 +137,8 @@ class ApiTestCase(unittest.TestCase):
         """Run a program's main() against a fake API.
 
         Returns what it printed; its stderr and the session it used are left
-        in self.stderr and self.session, also when it exits.
+        in self.stderr and self.session, and what it printed in self.stdout,
+        also when it exits.
         """
         self.session = FakeSession(handler or routes(table or {}))
         out = io.StringIO()
@@ -115,5 +148,6 @@ class ApiTestCase(unittest.TestCase):
             try:
                 main()
             finally:
+                self.stdout = out.getvalue()
                 self.stderr = err.getvalue()
         return out.getvalue()

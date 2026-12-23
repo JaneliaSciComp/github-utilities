@@ -4,6 +4,8 @@
 """
 
 import argparse
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -21,6 +23,7 @@ from fakes import (
     paged,
     routes,
     scripted,
+    searches,
 )
 
 import github_api as api
@@ -209,6 +212,170 @@ class PaginateTests(ApiTestCase):
         self.assertEqual([next(things) for _ in range(100)], list(range(100)))
         with self.assertRaises(requests.HTTPError):
             next(things)
+
+
+class GraphqlTests(ApiTestCase):
+    QUERY = 'query($n: Int) { viewer { login } }'
+
+    def run_query(self, *answers):
+        self.session = FakeSession(scripted(*answers))
+        with captured_stderr() as err:
+            try:
+                return api.graphql(self.session, self.QUERY, {'n': 1})
+            finally:
+                self.stderr = err.getvalue()
+
+    def test_posts_the_query_and_returns_its_data(self):
+        data = self.run_query(ok({'data': {'viewer': {'login': 'me'}}}))
+        self.assertEqual(data, {'viewer': {'login': 'me'}})
+        self.assertEqual(self.session.calls,
+                         [(api.GRAPHQL_URL, {'query': self.QUERY, 'variables': {'n': 1}})])
+        self.assertEqual(self.session.posted, [api.GRAPHQL_URL])
+        self.assertEqual(self.stderr, '')
+
+    def test_a_rest_request_is_still_a_get(self):
+        session = FakeSession(scripted(ok({'login': 'me'})))
+        api.call_api(session, f'{api.API_BASE}/user')
+        self.assertEqual(session.posted, [])
+
+    def test_variables_are_optional(self):
+        session = FakeSession(scripted(ok({'data': {'viewer': {'login': 'me'}}})))
+        api.graphql(session, self.QUERY)
+        self.assertEqual(session.calls[0][1]['variables'], {})
+
+    def test_partial_results_are_returned_with_a_warning_per_distinct_error(self):
+        sso = {'type': 'FORBIDDEN', 'message': 'Resource protected by organization SAML'}
+        data = self.run_query(ok({'data': {'viewer': {'login': 'me'}, 'repository': None},
+                                  'errors': [sso, sso, {'message': 'Could not resolve'}]}))
+        self.assertEqual(data['viewer'], {'login': 'me'})
+        self.assertEqual(self.stderr.count('Resource protected by organization SAML'), 1)
+        self.assertIn('only part of the results (Could not resolve)', self.stderr)
+
+    def test_a_query_github_could_not_run_raises_with_its_reasons(self):
+        errors = [{'message': "Field 'x' doesn't exist"}]
+        for body in ({'errors': errors}, {'data': None, 'errors': errors},
+                     {'data': {'search': None}, 'errors': errors}):
+            with self.assertRaises(requests.RequestException) as caught:
+                self.run_query(ok(body))
+            self.assertIn("could not run the query (Field 'x' doesn't exist)",
+                          str(caught.exception))
+
+    def test_an_answer_that_is_not_a_graphql_answer_raises(self):
+        for answer in (ok({}), ok([1, 2]), ok(NOT_JSON)):
+            with self.assertRaises(requests.RequestException):
+                self.run_query(answer)
+
+    def test_is_retried_and_reports_errors_like_any_request(self):
+        data = self.run_query(FakeResponse(502), ok({'data': {'viewer': {'login': 'me'}}}))
+        self.assertEqual(data, {'viewer': {'login': 'me'}})
+        self.assertEqual(self.slept(), [api.RETRY_BACKOFF])
+        with self.assertRaises(requests.HTTPError) as caught:
+            self.run_query(FakeResponse(401, {'message': 'Bad credentials'}))
+        self.assertIn('GitHub says: Bad credentials', str(caught.exception))
+
+
+class SearchIssuesTests(ApiTestCase):
+    FIELDS = '... on Issue { number }'
+
+    def search(self, endpoint, query='is:open label:bug'):
+        self.session = FakeSession(routes({'/graphql': endpoint}))
+        with captured_stderr() as err:
+            found = list(api.search_issues(self.session, query, self.FIELDS, 'bugs'))
+        self.stderr = err.getvalue()
+        return found
+
+    def test_follows_the_cursor_through_every_page_in_order(self):
+        issues = [{'number': n} for n in range(250)]
+        self.assertEqual(self.search(searches({'label:bug': issues})), issues)
+        sent = [call[1] for call in self.session.calls]
+        self.assertEqual([s['variables'] for s in sent],
+                         [{'q': 'is:open label:bug', 'after': after}
+                          for after in (None, '100', '200')])
+        self.assertIn(self.FIELDS, sent[0]['query'])
+        self.assertIn(f'first: {api.PER_PAGE}', sent[0]['query'])
+        self.assertEqual(self.stderr, '')
+
+    def test_nothing_found(self):
+        self.assertEqual(self.search(searches({})), [])
+        self.assertEqual(len(self.session.calls), 1)
+
+    def test_results_the_token_may_not_read_are_skipped(self):
+        nodes = [{'number': 1}, None, {}, {'number': 2}]
+        self.assertEqual(self.search(searches({'label:bug': nodes})),
+                         [{'number': 1}, {'number': 2}])
+
+    def matching(self, count):
+        def endpoint(sent):
+            return ok({'data': {'search': {
+                'issueCount': count, 'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                'nodes': [{'number': 1}]}}})
+        return endpoint
+
+    def test_warns_when_more_match_than_github_will_return(self):
+        self.assertEqual(self.search(self.matching(2500)), [{'number': 1}])
+        self.assertIn('search matched 2500 bugs; GitHub returns only the first 1000', self.stderr)
+
+    def test_as_many_as_github_will_return_is_not_too_many(self):
+        self.search(self.matching(api.SEARCH_LIMIT))
+        self.assertEqual(self.stderr, '')
+        self.search(self.matching(api.SEARCH_LIMIT + 1))
+        self.assertIn('search matched 1001 bugs', self.stderr)
+
+
+class OneLineTests(unittest.TestCase):
+    def test_line_breaks_and_runs_of_spaces_become_one_space(self):
+        self.assertEqual(api.one_line('  Fix\tthe \r\n  thing \n'), 'Fix the thing')
+
+    def test_control_characters_cannot_reach_the_terminal(self):
+        self.assertEqual(api.one_line('red \x1b[31malert\x07 \u2028 done'), 'red [31malert done')
+
+    def test_other_characters_are_kept(self):
+        self.assertEqual(api.one_line('Añadir «soporte» 日本語 🎉'), 'Añadir «soporte» 日本語 🎉')
+
+    def test_nothing_is_an_empty_string(self):
+        self.assertEqual(api.one_line(None), '')
+        self.assertEqual(api.one_line(''), '')
+
+
+class PrintTableTests(unittest.TestCase):
+    def table(self, *args, **kwargs):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            api.print_table(*args, **kwargs)
+        return out.getvalue().splitlines()
+
+    def test_columns_are_as_wide_as_their_widest_cell(self):
+        self.assertEqual(self.table(('NAME', 'N', 'NOTE'),
+                                    [('a', 5, 'short'), ('a long name', 12345, '')],
+                                    right=(1,), indent='  '),
+                         ['  NAME             N  NOTE',
+                          '  a                5  short',
+                          '  a long name  12345'])
+
+    def test_headings_alone_when_there_are_no_rows(self):
+        self.assertEqual(self.table(('NAME', 'COUNT'), []), ['NAME  COUNT'])
+
+
+class TolerantStdoutTests(unittest.TestCase):
+    def ascii_stream(self):
+        """(a text stream that can only encode ASCII, the bytes it writes)."""
+        raw = io.BytesIO()
+        # newline='\n': Windows would otherwise write each line ending as '\r\n'.
+        return io.TextIOWrapper(raw, encoding='ascii', newline='\n'), raw
+
+    def test_a_character_the_encoding_lacks_is_replaced_instead_of_raising(self):
+        stream, raw = self.ascii_stream()
+        with mock.patch('sys.stdout', stream), self.assertRaises(UnicodeEncodeError):
+            print('caf\u00e9', flush=True)
+        stream, raw = self.ascii_stream()
+        with mock.patch('sys.stdout', stream):
+            api.tolerant_stdout()
+            print('caf\u00e9', flush=True)
+        self.assertEqual(raw.getvalue(), b'caf?\n')
+
+    def test_a_stream_that_cannot_be_reconfigured_is_left_alone(self):
+        with mock.patch('sys.stdout', io.StringIO()):
+            api.tolerant_stdout()
 
 
 class MakeSessionTests(unittest.TestCase):

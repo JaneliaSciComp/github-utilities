@@ -1,8 +1,9 @@
-"""Shared GitHub REST API plumbing for the utilities in this repository.
+"""Shared GitHub API plumbing for the utilities in this repository.
 
 Each utility is its own program. What they all need - an authenticated
-session, retries, rate-limit handling, pagination, and a clean exit when a
-request fails - lives here, so a fix only has to be made once.
+session, retries, rate-limit handling, pagination, GraphQL queries, and a
+clean exit when a request fails - lives here, so a fix only has to be made
+once.
 """
 
 import contextlib
@@ -18,6 +19,8 @@ RETRY_BACKOFF = 2      # seconds before the first retry of a failed request; dou
 SECONDARY_LIMIT_WAIT = 60  # seconds to wait when GitHub rate limits without saying how long
 PER_PAGE = 100
 API_BASE = 'https://api.github.com'
+GRAPHQL_URL = f'{API_BASE}/graphql'
+SEARCH_LIMIT = 1000    # the most results GitHub returns for one search, however many match
 API_VERSION = '2026-03-10'  # pinned so a new default version can't change responses unnoticed
 
 # Failures of the connection rather than of the request itself, so worth another attempt.
@@ -72,8 +75,11 @@ def rate_limit_wait(response):
     return None
 
 
-def call_api(session, url, params=None):
+def call_api(session, url, params=None, *, json=None):
     """GET `url`, retrying on rate limits, server errors, and network failures.
+
+    Given `json`, POSTs it to `url` instead. That is how a GraphQL query is
+    sent, and a query is as safe to repeat as a GET.
 
     Network failures and server errors back off before each retry (doubling
     from `RETRY_BACKOFF`), so the attempts aren't all spent inside one brief
@@ -92,7 +98,10 @@ def call_api(session, url, params=None):
         last_attempt = attempt == MAX_RETRIES - 1
         backoff = RETRY_BACKOFF * 2 ** attempt
         try:
-            response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+            if json is None:
+                response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+            else:
+                response = session.post(url, json=json, timeout=REQUEST_TIMEOUT)
         except TRANSIENT_ERRORS as exc:
             if last_attempt:
                 raise
@@ -145,6 +154,94 @@ def paginate(session, url, params=None):
         if len(items) < PER_PAGE:
             return
         page += 1
+
+
+def graphql(session, query, variables=None):
+    """Run a GraphQL `query` and return its data.
+
+    GitHub answers a query it could run only in part with the data it has
+    and the errors that kept back the rest (a result in an organization
+    whose single sign-on the token isn't authorized for, say). Those are
+    warned about and the data returned. A query it could not run at all
+    raises a `requests.RequestException`, as a failed REST request does.
+    """
+    body = call_api(session, GRAPHQL_URL,
+                    json={'query': query, 'variables': variables or {}}).json()
+    if not isinstance(body, dict):
+        body = {}
+    said = list(dict.fromkeys(str(error.get('message') or error)
+                              for error in body.get('errors') or [] if isinstance(error, dict)))
+    data = body.get('data')
+    if not isinstance(data, dict) or all(value is None for value in data.values()):
+        raise requests.RequestException(
+            'GitHub could not run the query' + (f" ({'; '.join(said)})" if said else ''))
+    for message in said:
+        warn(f'GitHub returned only part of the results ({message})')
+    return data
+
+
+_SEARCH = """
+query($q: String!, $after: String) {
+  search(query: $q, type: ISSUE, first: %d, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { %s }
+  }
+}
+"""
+
+
+def search_issues(session, query, fields, noun):
+    """Yield the issues and pull requests matching a search `query`, in the order it asks for.
+
+    `fields` is the GraphQL selection made on each result (`... on Issue {}`
+    and/or `... on PullRequest {}`); `noun` names the results in a warning.
+    GraphQL rather than the REST search because one request can then carry
+    everything about each result (its reviews, its checks) that REST would
+    need several more requests per result to collect.
+
+    A result the token may not read comes back empty and is skipped.
+    """
+    after = None
+    while True:
+        found = graphql(session, _SEARCH % (PER_PAGE, fields), {'q': query, 'after': after})
+        found = found['search']
+        yield from (node for node in found['nodes'] if node)
+        if not found['pageInfo']['hasNextPage']:
+            break
+        after = found['pageInfo']['endCursor']
+    if found['issueCount'] > SEARCH_LIMIT:
+        warn(f"search matched {found['issueCount']} {noun}; GitHub returns only the first "
+             f"{SEARCH_LIMIT}.")
+
+
+def one_line(text):
+    """Someone else's text (a title, say) made safe to print: one line, no control characters."""
+    return ' '.join(''.join(ch if ch.isprintable() else ' ' for ch in str(text or '')).split())
+
+
+def print_table(headings, rows, right=(), indent=''):
+    """Print rows under headings, each column as wide as its content.
+
+    Columns are two spaces apart; those whose index is in `right` are
+    right-aligned (numbers), and every line starts with `indent`.
+    """
+    widths = [max(len(str(cell)) for cell in column) for column in zip(headings, *rows)]
+    for row in (headings, *rows):
+        cells = [str(cell).rjust(width) if index in right else str(cell).ljust(width)
+                 for index, (cell, width) in enumerate(zip(row, widths))]
+        print(indent + '  '.join(cells).rstrip())
+
+
+def tolerant_stdout():
+    """Have print() replace a character the output's encoding lacks, where it would raise.
+
+    Titles are other people's text and can hold any character, and output
+    sent to a file or a pipe is not UTF-8 everywhere (on Windows before
+    Python 3.15, it is the system's legacy encoding).
+    """
+    with contextlib.suppress(AttributeError, ValueError):
+        sys.stdout.reconfigure(errors='replace')
 
 
 class _TokenAuth(requests.auth.AuthBase):
