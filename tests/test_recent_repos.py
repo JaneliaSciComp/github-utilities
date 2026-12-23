@@ -467,6 +467,22 @@ class MainTests(RecentReposTestCase):
                 self.run_main()
         self.assertIn('token is required', str(caught.exception.code))
 
+    def test_a_window_never_starts_before_the_dates_github_searches(self):
+        now = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
+        self.assertEqual(rr.window_start(now, 7), datetime(2026, 12, 16, 12, 0, tzinfo=UTC))
+        self.assertEqual(rr.window_start(now, 20810), datetime(1970, 1, 1, 12, 0, tzinfo=UTC))
+        self.assertEqual(rr.window_start(now, 20811), rr.EARLIEST)
+        self.assertEqual(rr.window_start(now, rr.MAX_DAYS), rr.EARLIEST)
+
+    def test_the_longest_window_allowed_searches_from_1970(self):
+        self.run_main('--token', 't', '--days', str(rr.MAX_DAYS), table={
+            '/user': ok({'login': 'me', 'name': 'Me'}),
+            '/search/commits': ok({'total_count': 0, 'items': []}),
+            '/search/issues': ok({'total_count': 0, 'items': []}),
+            '/users/me/events': ok([])})
+        self.assertEqual(self.session.calls_to('/search/commits')[0]['q'],
+                         'author:me committer-date:>=1970-01-01T00:00:00Z')
+
     def test_days_must_be_in_range(self):
         for days in ('0', '-3', '99999999'):
             with self.assertRaises(SystemExit) as caught:

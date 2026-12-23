@@ -68,6 +68,7 @@ from github_api import (
 
 TS_FMT = '%Y-%m-%dT%H:%M:%SZ'  # GitHub API timestamp format (UTC)
 MAX_DAYS = 36500       # upper bound for --days; keeps the window start a valid date
+EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)   # GitHub's search rejects any earlier date
 MAX_SEARCH_PAGES = 10  # search API caps results at 1000 (10 pages of 100)
 MAX_EVENT_PAGES = 3    # events API caps at 300 events (3 pages of 100)
 EVENT_FEED_DAYS = 30   # events API only returns events from the past 30 days
@@ -320,6 +321,15 @@ def print_report(repos, who, days, metric_label, last_label, metric_noun):
               f"{_to_local(r['last_activity'])}")
 
 
+def window_start(now, days):
+    """When a window of `days` days ending at `now` starts.
+
+    Never before 1970: GitHub's search turns down an earlier date, and
+    GitHub holds nothing that old to miss.
+    """
+    return max(now - timedelta(days=days), EARLIEST)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -335,7 +345,7 @@ def main():
     if not 1 <= args.days <= MAX_DAYS:
         sys.exit(f'Error: --days must be between 1 and {MAX_DAYS}.')
 
-    since_iso = (datetime.now(UTC) - timedelta(days=args.days)).strftime(TS_FMT)
+    since_iso = window_start(datetime.now(UTC), args.days).strftime(TS_FMT)
     repos = {}
     with clean_exit():
         username, display_name = get_authenticated_user(session)
